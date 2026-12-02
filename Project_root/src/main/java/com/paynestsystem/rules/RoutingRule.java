@@ -25,4 +25,13 @@ public interface RoutingRule {
     default Optional<String> providerId() {
         return Optional.empty();
     }
+
+    /**
+     * Human-readable reason used by the engine when this rule is a GATE that
+     * did not match. Each gate describes its own failure, so the engine never
+     * hard-codes bank wording and new gates (currency, limits...) read correctly.
+     */
+    default String failureReason(Transaction transaction) {
+        return name() + " did not match";
+    }
 }

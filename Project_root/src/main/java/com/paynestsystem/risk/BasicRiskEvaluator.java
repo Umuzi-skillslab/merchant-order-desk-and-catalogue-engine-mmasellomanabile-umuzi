@@ -4,6 +4,7 @@ import com.paynestsystem.config.RoutingConfig;
 import com.paynestsystem.domain.Transaction;
 
 import java.math.BigDecimal;
+import java.util.Objects;
 
 /**
  * Risk is derived from two stated signals; the HIGHER of the two wins.
@@ -20,6 +21,8 @@ import java.math.BigDecimal;
  *      otherwise                     -> LOW
  *
  * Every attempt is recorded in the history, so later attempts see it.
+ * Assessing the SAME Transaction object again does not add a second attempt
+ * (the history ignores a repeat of the same instance), so re-scoring is safe.
  */
 public class BasicRiskEvaluator implements RiskEvaluator {
 
@@ -27,19 +30,29 @@ public class BasicRiskEvaluator implements RiskEvaluator {
     private final TransactionHistory history;
 
     public BasicRiskEvaluator(RoutingConfig config, TransactionHistory history) {
-        this.config = config;
-        this.history = history;
+        this.config = Objects.requireNonNull(config, "config is required");
+        this.history = Objects.requireNonNull(history, "history is required");
+        config.validate();
     }
 
     @Override
-    public RiskLevel evaluate(Transaction transaction) {
+    public RiskAssessment assess(Transaction transaction) {
         history.record(transaction);
         int attempts = history.countInWindow(
                 transaction.getBank(), transaction.getTimestamp(), config.getVelocityWindow());
 
         RiskLevel byAmount = amountTier(transaction.getAmount());
         RiskLevel byVelocity = velocityTier(attempts);
-        return byAmount.compareTo(byVelocity) >= 0 ? byAmount : byVelocity;
+        RiskLevel level = byAmount.compareTo(byVelocity) >= 0 ? byAmount : byVelocity;
+
+        String reason = "amount " + transaction.getAmount().toPlainString() + " -> " + byAmount
+                + " (medium >= " + config.getMediumRiskAmount().toPlainString()
+                + ", high >= " + config.getHighRiskAmount().toPlainString() + "); "
+                + attempts + " attempt(s) from " + transaction.getBank()
+                + " in " + config.getVelocityWindow() + " -> " + byVelocity
+                + " (medium >= " + config.getVelocityMediumCount()
+                + ", high >= " + config.getVelocityHighCount() + "); higher signal wins: " + level;
+        return new RiskAssessment(level, byAmount, byVelocity, attempts, reason);
     }
 
     private RiskLevel amountTier(BigDecimal amount) {

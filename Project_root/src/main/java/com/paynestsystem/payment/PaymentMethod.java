@@ -3,9 +3,7 @@ package com.paynestsystem.payment;
 
 import java.math.BigDecimal;
 
-/**
- * Implementations process payments and report their type.
- */
+
 public interface PaymentMethod {
 
     /**

@@ -20,4 +20,9 @@ public class BankSupportRule extends AbstractRoutingRule {
     public boolean matches(Transaction transaction) {
         return config.isBankSupported(transaction.getBank());
     }
+
+    @Override
+    public String failureReason(Transaction transaction) {
+        return "bank '" + transaction.getBank() + "' is not supported by any provider";
+    }
 }

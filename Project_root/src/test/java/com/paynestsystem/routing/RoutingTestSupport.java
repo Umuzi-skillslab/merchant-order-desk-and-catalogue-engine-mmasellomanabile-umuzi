@@ -2,18 +2,16 @@ package com.paynestsystem.routing;
 
 import com.paynestsystem.config.RoutingConfig;
 import com.paynestsystem.domain.Transaction;
-import com.paynestsystem.rules.AmountRoutingRule;
-import com.paynestsystem.rules.BankSupportRule;
-import com.paynestsystem.rules.FallbackRule;
 import com.paynestsystem.rules.RoutingRule;
+import com.paynestsystem.rules.StandardRules;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
 /**
- * Shared helpers for routing tests.
- * Priorities (lower runs first): bank gate 10, amount small 20, amount large 30, fallback 90.
+ * Shared helpers for routing tests. The rule set (and its priorities: bank gate 10,
+ * amount small 20, amount large 30, fallback 90) comes from production code, StandardRules.
  */
 final class RoutingTestSupport {
 
@@ -23,11 +21,7 @@ final class RoutingTestSupport {
     }
 
     static List<RoutingRule> standardRules(RoutingConfig config) {
-        return List.of(
-                new BankSupportRule(10, config),
-                AmountRoutingRule.small(20, config),
-                AmountRoutingRule.large(30, config),
-                new FallbackRule(90, config));
+        return StandardRules.create(config);
     }
 
     static Transaction tx(String amount, String bank) {

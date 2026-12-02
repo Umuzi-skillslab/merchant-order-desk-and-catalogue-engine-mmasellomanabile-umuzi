@@ -4,9 +4,7 @@ import java.math.BigDecimal;
 import com.paynestsystem.util.MoneyFormat;
 
 
-/**
- * The user makes a payment via digital wallet.
- */
+
 public class WalletPayment implements PaymentMethod {
 
     private final boolean simulateFailure;

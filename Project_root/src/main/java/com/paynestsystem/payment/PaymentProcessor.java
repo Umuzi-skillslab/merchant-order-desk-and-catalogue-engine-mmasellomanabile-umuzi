@@ -3,10 +3,7 @@ package com.paynestsystem.payment;
 import java.math.BigDecimal;
 import com.paynestsystem.util.MoneyFormat;
 
-/**
- * Processes payments using any PaymentMethod implementation.
- * Validates transactions and handles payment results.
- */
+
 public class PaymentProcessor {
 
     /**
@@ -20,14 +17,12 @@ public class PaymentProcessor {
             PaymentMethod method,
             BigDecimal amount) {
 
-        // Validate payment method
         if (method == null) {
             throw new IllegalArgumentException(
                 "Payment method cannot be null"
             );
         }
 
-        // Validate payment amount
         if (amount == null ||
                 amount.compareTo(BigDecimal.ZERO) <= 0) {
 
@@ -36,10 +31,9 @@ public class PaymentProcessor {
             );
         }
 
-        // Process payment
         boolean success = method.processPayment(amount);
 
-        // Handle payment result
+       
         if (success) {
 
             System.out.println(

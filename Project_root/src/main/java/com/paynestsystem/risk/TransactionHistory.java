@@ -5,9 +5,7 @@ import com.paynestsystem.domain.Transaction;
 import java.time.Duration;
 import java.time.Instant;
 
-/**
- * Small history provider used for velocity (frequency) checks.
- */
+
 public interface TransactionHistory {
 
     /** Remember a transaction attempt. */

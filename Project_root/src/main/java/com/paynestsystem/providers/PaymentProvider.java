@@ -7,10 +7,9 @@ import com.paynestsystem.domain.Transaction;
  */
 public interface PaymentProvider {
 
-    /** Stable identifier used in RoutingConfig (e.g. "PROVIDER_A"). */
+   
     String getId();
 
-    /** Human-readable name used in reasons and logs. */
     String getName();
 
     /**

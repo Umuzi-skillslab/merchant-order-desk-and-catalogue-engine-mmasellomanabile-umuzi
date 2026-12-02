@@ -4,10 +4,6 @@ package com.paynestsystem.payment;
 import java.math.BigDecimal;
 import com.paynestsystem.util.MoneyFormat;
 
-/**
- * The user can make a payment via credit or debit card.
- 
- */
 
 public class CardPayment implements PaymentMethod {
 

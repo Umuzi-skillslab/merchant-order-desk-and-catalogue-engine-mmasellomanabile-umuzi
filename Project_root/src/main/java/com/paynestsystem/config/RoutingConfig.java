@@ -1,9 +1,15 @@
 package com.paynestsystem.config;
 
+import com.paynestsystem.providers.ProviderA;
+import com.paynestsystem.providers.ProviderB;
+import com.paynestsystem.util.BankNames;
+
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -11,66 +17,94 @@ import java.util.Set;
  * across other classes. Change a value here (or in a test) and behaviour changes.
  *
  * Rule ordering policy: a LOWER priority() number runs FIRST.
+ *
+ * Setters reject null/blank values straight away, and validate() checks the
+ * values make sense together (it is called when an engine or risk evaluator is built).
  */
 public class RoutingConfig {
 
-    // ---------- Routing policy ----------
 
-    /** Tie-break order when more than one provider qualifies: earlier = preferred. */
-    private List<String> providerPriority = List.of("PROVIDER_A", "PROVIDER_B");
+    private List<String> providerPriority = List.of(ProviderA.ID, ProviderB.ID);
 
-    /** Amounts up to and including this value count as "small". */
     private BigDecimal smallAmountMax = new BigDecimal("500.00");
 
-    /** Provider preferred for small amounts (assumed cheaper rail). */
-    private String smallAmountProviderId = "PROVIDER_A";
 
-    /** Provider preferred for amounts above smallAmountMax. */
-    private String largeAmountProviderId = "PROVIDER_B";
+    private String smallAmountProviderId = ProviderA.ID;
 
-    /** Provider used when the bank is supported but no primary provider qualifies. */
-    private String fallbackProviderId = "PROVIDER_B";
+    private String largeAmountProviderId = ProviderB.ID;
+ 
+    private String fallbackProviderId = ProviderB.ID;
 
-    /** Supported banks per provider (stored upper-case). */
-    private Map<String, Set<String>> supportedBanks = Map.of(
-            "PROVIDER_A", Set.of("FNB", "ABSA", "NEDBANK"),
-            "PROVIDER_B", Set.of("FNB", "STANDARD BANK", "CAPITEC"));
+    private Map<String, Set<String>> supportedBanks = normaliseBanks(Map.of(
+            ProviderA.ID, Set.of("FNB", "ABSA", "NEDBANK"),
+            ProviderB.ID, Set.of("FNB", "STANDARD BANK", "CAPITEC")));
 
-    // ---------- Risk policy ----------
 
-    /** Amount at or above this is at least MEDIUM risk. */
+
     private BigDecimal mediumRiskAmount = new BigDecimal("5000.00");
 
-    /** Amount at or above this is HIGH risk. */
+  
     private BigDecimal highRiskAmount = new BigDecimal("20000.00");
 
-    /** Time window used to count recent attempts (velocity check). */
+    
     private Duration velocityWindow = Duration.ofMinutes(10);
 
-    /** Attempts inside the window that make the risk at least MEDIUM. */
+   
     private int velocityMediumCount = 3;
 
-    /** Attempts inside the window that make the risk HIGH. */
     private int velocityHighCount = 5;
 
-    // ---------- Helpers ----------
+   
 
-    /** A bank is supported if at least one provider supports it. */
     public boolean isBankSupported(String bank) {
-        String key = normalise(bank);
+        String key = BankNames.normalise(bank);
         return supportedBanks.values().stream().anyMatch(banks -> banks.contains(key));
     }
 
-    /** True if the given provider supports the given bank. */
     public boolean providerSupportsBank(String providerId, String bank) {
-        return supportedBanks.getOrDefault(providerId, Set.of()).contains(normalise(bank));
+        return supportedBanks.getOrDefault(providerId, Set.of()).contains(BankNames.normalise(bank));
     }
 
-    private static String normalise(String bank) {
-        return bank == null ? "" : bank.trim().toUpperCase();
+    /**
+     * Checks the values make sense together. Throws IllegalStateException naming the first problem,
+     * so a bad configuration fails loudly at start-up instead of misrouting later.
+     */
+    public void validate() {
+        check(smallAmountMax.signum() > 0, "smallAmountMax must be greater than zero");
+        check(mediumRiskAmount.signum() > 0, "mediumRiskAmount must be greater than zero");
+        check(mediumRiskAmount.compareTo(highRiskAmount) <= 0,
+                "mediumRiskAmount must not be above highRiskAmount");
+        check(!velocityWindow.isZero() && !velocityWindow.isNegative(),
+                "velocityWindow must be a positive duration");
+        check(velocityMediumCount >= 1, "velocityMediumCount must be at least 1");
+        check(velocityMediumCount <= velocityHighCount,
+                "velocityMediumCount must not be above velocityHighCount");
     }
 
-    // ---------- Getters and setters ----------
+    private static void check(boolean ok, String message) {
+        if (!ok) {
+            throw new IllegalStateException("Invalid RoutingConfig: " + message);
+        }
+    }
+
+    private static String requireText(String value, String field) {
+        Objects.requireNonNull(value, field + " is required");
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(field + " must not be blank");
+        }
+        return value;
+    }
+
+    private static Map<String, Set<String>> normaliseBanks(Map<String, Set<String>> banks) {
+        Map<String, Set<String>> copy = new HashMap<>();
+        banks.forEach((provider, set) -> {
+            Set<String> normalised = new java.util.HashSet<>();
+            set.forEach(bank -> normalised.add(BankNames.normalise(bank)));
+            copy.put(provider, Set.copyOf(normalised));
+        });
+        return Map.copyOf(copy);
+    }
+
 
     public List<String> getProviderPriority() {
         return providerPriority;
@@ -85,7 +119,7 @@ public class RoutingConfig {
     }
 
     public void setSmallAmountMax(BigDecimal smallAmountMax) {
-        this.smallAmountMax = smallAmountMax;
+        this.smallAmountMax = Objects.requireNonNull(smallAmountMax, "smallAmountMax is required");
     }
 
     public String getSmallAmountProviderId() {
@@ -93,7 +127,7 @@ public class RoutingConfig {
     }
 
     public void setSmallAmountProviderId(String smallAmountProviderId) {
-        this.smallAmountProviderId = smallAmountProviderId;
+        this.smallAmountProviderId = requireText(smallAmountProviderId, "smallAmountProviderId");
     }
 
     public String getLargeAmountProviderId() {
@@ -101,7 +135,7 @@ public class RoutingConfig {
     }
 
     public void setLargeAmountProviderId(String largeAmountProviderId) {
-        this.largeAmountProviderId = largeAmountProviderId;
+        this.largeAmountProviderId = requireText(largeAmountProviderId, "largeAmountProviderId");
     }
 
     public String getFallbackProviderId() {
@@ -109,15 +143,16 @@ public class RoutingConfig {
     }
 
     public void setFallbackProviderId(String fallbackProviderId) {
-        this.fallbackProviderId = fallbackProviderId;
+        this.fallbackProviderId = requireText(fallbackProviderId, "fallbackProviderId");
     }
 
     public Map<String, Set<String>> getSupportedBanks() {
         return supportedBanks;
     }
 
+    /** Bank names are normalised here, so "Fnb " in config still matches "FNB". */
     public void setSupportedBanks(Map<String, Set<String>> supportedBanks) {
-        this.supportedBanks = supportedBanks != null ? Map.copyOf(supportedBanks) : Map.of();
+        this.supportedBanks = supportedBanks != null ? normaliseBanks(supportedBanks) : Map.of();
     }
 
     public BigDecimal getMediumRiskAmount() {
@@ -125,7 +160,7 @@ public class RoutingConfig {
     }
 
     public void setMediumRiskAmount(BigDecimal mediumRiskAmount) {
-        this.mediumRiskAmount = mediumRiskAmount;
+        this.mediumRiskAmount = Objects.requireNonNull(mediumRiskAmount, "mediumRiskAmount is required");
     }
 
     public BigDecimal getHighRiskAmount() {
@@ -133,7 +168,7 @@ public class RoutingConfig {
     }
 
     public void setHighRiskAmount(BigDecimal highRiskAmount) {
-        this.highRiskAmount = highRiskAmount;
+        this.highRiskAmount = Objects.requireNonNull(highRiskAmount, "highRiskAmount is required");
     }
 
     public Duration getVelocityWindow() {
@@ -141,7 +176,7 @@ public class RoutingConfig {
     }
 
     public void setVelocityWindow(Duration velocityWindow) {
-        this.velocityWindow = velocityWindow;
+        this.velocityWindow = Objects.requireNonNull(velocityWindow, "velocityWindow is required");
     }
 
     public int getVelocityMediumCount() {

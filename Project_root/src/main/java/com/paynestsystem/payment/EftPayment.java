@@ -3,10 +3,6 @@ package com.paynestsystem.payment;
 import java.math.BigDecimal;
 import com.paynestsystem.util.MoneyFormat;
 
-/**
- * User makes a payment via Electronic Funds Transfer (EFT).
- 
- */
 public class EftPayment implements PaymentMethod {
 
     private final boolean simulateFailure;
