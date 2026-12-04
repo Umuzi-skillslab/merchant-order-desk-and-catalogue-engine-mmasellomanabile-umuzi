@@ -22,9 +22,9 @@ The design separates responsibilities:
 - **Service package:** Generates formatted order summaries.
 - **Payment package:** Handles payment processing through an interface and its concrete implementations.
 - **Util package:** Holds `MoneyFormat`, the shared currency formatting helper used by the payment classes.
-- **Config package:** Holds `RoutingConfig`, where all routing and risk policy values live.
-- **Rules package:** Holds the routing rules, which decide whether a policy applies.
-- **Routing package:** Holds the routing engine, the `RouteDecision` result and the audit logger.
+- **Config package:** Holds `RoutingConfig`, where all routing and risk policy values live. It rejects null/blank values and `validate()` checks the values make sense together.
+- **Rules package:** Holds the routing rules, which decide whether a policy applies, and `StandardRules`, the one place rule priorities are defined.
+- **Routing package:** Holds the routing engine, the `RouteDecision` result, the audit logger and `RoutingService`, which routes, risk-scores and logs each attempt in a fixed order.
 - **Providers package:** Holds the simulated upstream processors (Provider A and Provider B).
 - **Risk package:** Holds the risk evaluator and the small transaction history it uses.
 - **Application package:** Demonstrates the complete order and checkout workflow.
@@ -42,7 +42,8 @@ merchant-order-desk-and-catalogue-engine-mmasellomanabile-umuzi/
     └── src/
         ├── main/java/com/paynestsystem/
         │   ├── app/
-        │   │   └── PaynestApplication.java
+        │   │   ├── PaynestApplication.java
+        │   │   └── RoutingDemo.java
         │   ├── config/
         │   │   └── RoutingConfig.java
         │   ├── domain/
@@ -67,23 +68,27 @@ merchant-order-desk-and-catalogue-engine-mmasellomanabile-umuzi/
         │   │   ├── RiskEvaluator.java
         │   │   ├── RiskLevel.java
         │   │   ├── BasicRiskEvaluator.java
+        │   │   ├── RiskAssessment.java
         │   │   ├── TransactionHistory.java
         │   │   └── InMemoryTransactionHistory.java
         │   ├── routing/
         │   │   ├── RoutingEngine.java
         │   │   ├── DefaultRoutingEngine.java
         │   │   ├── RouteDecision.java
-        │   │   └── DecisionLogger.java
+        │   │   ├── DecisionLogger.java
+        │   │   └── RoutingService.java
         │   ├── rules/
         │   │   ├── RoutingRule.java
         │   │   ├── RuleType.java
         │   │   ├── AbstractRoutingRule.java
         │   │   ├── AmountRoutingRule.java
         │   │   ├── BankSupportRule.java
-        │   │   └── FallbackRule.java
+        │   │   ├── FallbackRule.java
+        │   │   └── StandardRules.java
         │   ├── service/
         │   │   └── OrderService.java
         │   └── util/
+        │       ├── BankNames.java
         │       └── MoneyFormat.java
         └── test/java/com/paynestsystem/
             ├── domain/
@@ -91,17 +96,26 @@ merchant-order-desk-and-catalogue-engine-mmasellomanabile-umuzi/
             │   ├── OrderCheckoutTest.java
             │   ├── OrderItemTest.java
             │   ├── OrderTest.java
-            │   └── ProductTest.java
+            │   ├── ProductTest.java
+            │   └── TransactionTest.java
+            ├── config/
+            │   └── RoutingConfigTest.java
             ├── payment/
             │   └── PaymentMethodTest.java
             ├── providers/
             │   └── ProviderTest.java
             ├── risk/
-            │   └── BasicRiskEvaluatorTest.java
+            │   ├── BasicRiskEvaluatorTest.java
+            │   └── RiskMatrixTest.java
             ├── routing/
+            │   ├── DecisionLoggerTest.java
+            │   ├── RoutingEngineEdgeCaseTest.java
             │   ├── RoutingEngineTest.java
+            │   ├── RoutingMatrixTest.java
             │   ├── RoutingScenariosTest.java
             │   └── RoutingTestSupport.java
+            ├── rules/
+            │   └── RoutingRulesTest.java
             ├── service/
             │   └── OrderServiceTest.java
             └── util/
@@ -139,8 +153,10 @@ The `payment` package holds the customer-facing payment methods (card, EFT, wall
 - Produce a `RouteDecision` with the chosen provider, a readable reason, the rules that ran in order, and a fallback flag.
 - Report unsupported banks, unavailable providers and fallback as separate, clearly distinguished outcomes.
 - Resolve conflicts with a deterministic tie-break.
-- Assign a `LOW`, `MEDIUM` or `HIGH` risk level from the amount and recent attempt frequency.
-- Write one structured audit line per decision.
+- Assign a `LOW`, `MEDIUM` or `HIGH` risk level from the amount and recent attempt frequency, together with a sentence stating the inputs behind it.
+- Normalise bank names in one place, so `" fnb "` and `"FNB"` are the same bank for routing, risk and the log.
+- Refuse an engine with no gate rule and refuse an invalid configuration, so mistakes fail at start-up.
+- Write one structured, injection-safe audit line per decision.
 
 ## 4. Technologies Used
 
@@ -214,21 +230,28 @@ The order summary uses a thousands separator, while payment messages display the
 
 ### Running the Capstone 4 routing demonstration
 
-The routing demonstration is a JUnit test that wires the rules, providers, risk evaluator and logger together, runs three scenarios (low amount, unsupported bank, fallback), prints the audit line for each, and asserts the outcome.
+`RoutingDemo` wires the config, rules, providers, risk evaluator and logger through `RoutingService`, runs the three required scenarios (low amount, unsupported bank, fallback) and prints one audit line for each.
+
+```bash
+mvn compile exec:java -Dexec.mainClass=com.paynestsystem.app.RoutingDemo
+```
+
+Expected output:
+
+```text
+Scenario 1: low amount, both providers up
+ROUTE_DECISION bank="FNB" amount=300.00 time=2026-11-30T10:00:00Z provider=PROVIDER_A fallback=false risk=LOW rules=[BankSupportRule:MATCH, AmountRule-SMALL:MATCH, AmountRule-LARGE:NO_MATCH] reason="Routed to PROVIDER_A: matched [AmountRule-SMALL]" riskReason="amount 300.00 -> LOW (medium >= 5000.00, high >= 20000.00); 1 attempt(s) from FNB in PT10M -> LOW (medium >= 3, high >= 5); higher signal wins: LOW"
+Scenario 2: unsupported bank
+ROUTE_DECISION bank="TYME" amount=300.00 time=2026-11-30T10:01:00Z provider=NONE fallback=false risk=LOW rules=[BankSupportRule:NO_MATCH] reason="No provider chosen: bank 'TYME' is not supported by any provider (failed BankSupportRule)" riskReason="amount 300.00 -> LOW (medium >= 5000.00, high >= 20000.00); 1 attempt(s) from TYME in PT10M -> LOW (medium >= 3, high >= 5); higher signal wins: LOW"
+Scenario 3: Provider A down, fallback engages
+ROUTE_DECISION bank="FNB" amount=300.00 time=2026-11-30T10:02:00Z provider=PROVIDER_B fallback=true risk=LOW rules=[BankSupportRule:MATCH, AmountRule-SMALL:MATCH, AmountRule-LARGE:NO_MATCH, FallbackRule:MATCH] reason="Fallback engaged because PROVIDER_A is unavailable; routed to PROVIDER_B" riskReason="amount 300.00 -> LOW (medium >= 5000.00, high >= 20000.00); 2 attempt(s) from FNB in PT10M -> LOW (medium >= 3, high >= 5); higher signal wins: LOW"
+```
+
+Each line is one decision. In scenario 3 the FNB attempt is the second FNB attempt in the window, so the risk reason shows 2 attempts. The same scenarios are also asserted, line for line, in `RoutingScenariosTest`:
 
 ```bash
 mvn test -Dtest=RoutingScenariosTest
 ```
-
-Expected audit output:
-
-```text
-ROUTE_DECISION bank=TYME amount=300.00 time=2026-11-30T10:00:00Z provider=NONE fallback=false risk=LOW rules=[BankSupportRule:NO_MATCH] reason="No provider chosen: bank 'TYME' is not supported by any provider (failed BankSupportRule)"
-ROUTE_DECISION bank=FNB amount=300.00 time=2026-11-30T10:00:00Z provider=PROVIDER_A fallback=false risk=LOW rules=[BankSupportRule:MATCH, AmountRule-SMALL:MATCH, AmountRule-LARGE:NO_MATCH] reason="Routed to PROVIDER_A: matched [AmountRule-SMALL]"
-ROUTE_DECISION bank=FNB amount=300.00 time=2026-11-30T10:00:00Z provider=PROVIDER_B fallback=true risk=LOW rules=[BankSupportRule:MATCH, AmountRule-SMALL:MATCH, AmountRule-LARGE:NO_MATCH, FallbackRule:MATCH] reason="Fallback engaged because PROVIDER_A is unavailable; routed to PROVIDER_B"
-```
-
-The scenarios run in the order the test runner chooses, so the three lines may appear in a different order.
 
 ## 8. Payment Architecture
 
@@ -378,14 +401,16 @@ PayNest connects to two upstream processors with different pricing, geography an
 
 | Part | Package | Job |
 |---|---|---|
-| Rules | `rules` | Decide whether a policy applies. No orchestration. |
-| Engine | `routing` | Runs rules in priority order, picks the provider, builds the `RouteDecision`. Contains **no thresholds**. |
+| Rules | `rules` | Decide whether a policy applies and explain their own failure. No orchestration. |
+| Engine | `routing` | Runs rules in priority order, picks the provider, builds the `RouteDecision`. Contains **no thresholds and no bank wording**. |
 | Providers | `providers` | Simulated processors (`ProviderA`, `ProviderB`) with an availability switch. |
-| Risk | `risk` | Maps amount and recent attempt count to `LOW`, `MEDIUM` or `HIGH`. |
+| Risk | `risk` | Maps amount and recent attempt count to `LOW`, `MEDIUM` or `HIGH` and returns a `RiskAssessment` with the inputs. |
 | Config | `config` | `RoutingConfig` holds every threshold, bank list and provider preference. |
-| Audit | `routing` | `DecisionLogger` writes one structured line per decision. |
+| Audit | `routing` | `DecisionLogger` writes one structured line per decision. `RoutingService` routes, scores and logs each attempt once, in that order. |
 
 ### Rule priority (lower number runs first)
+
+Priorities are defined once, as named constants in `StandardRules`. Gaps of 10 leave room to slot new rules in without renumbering. Two rules with the same priority keep the order they were supplied in.
 
 | Priority | Rule | Type | Purpose |
 |---|---|---|---|
@@ -396,11 +421,13 @@ PayNest connects to two upstream processors with different pricing, geography an
 
 ### Decision flow
 
-1. **Gate:** if the bank is unsupported, return no provider, `fallbackUsed=false`, and a reason naming the missing support. Fallback rules are never consulted.
+1. **Gate:** if any gate rule fails, return no provider, `fallbackUsed=false`, and the gate's own reason (for the bank gate: the bank is not supported by any provider). Fallback rules are never consulted. The engine refuses to be built without at least one gate rule, so this guarantee cannot be lost by forgetting to register it.
 2. **Primary rules** run in priority order. Each match nominates a provider.
 3. **Qualify:** a nominated provider must be registered, available, and support the bank.
 4. **Tie-break:** if more than one provider qualifies, the order of `providerPriority` in the config decides, and the reason states that a tie-break was used. The order is deterministic.
-5. **Fallback:** if the bank is supported but no primary provider qualifies, `fallbackUsed=true` and the reason states why. If the fallback provider cannot serve the transaction either, there is still no provider, and the reason says so.
+5. **Fallback:** if the bank is supported but no primary provider qualifies, `fallbackUsed=true` and the reason states why. A fallback never re-tries a provider that was already tried as a primary choice. If the fallback cannot serve the transaction, there is still no provider, the trace shows `FallbackRule:MATCH_NOT_SERVED` (or `NO_MATCH`), and the reason says why.
+
+Bank names are normalised once (`BankNames`: trim, collapse spaces, upper-case) when a `Transaction` is created, so routing, the risk history and the log always agree.
 
 There is no "first in the list" default. A provider is only chosen because a rule nominated it and it qualified.
 
@@ -413,6 +440,8 @@ There is no "first in the list" default. A provider is only chosen because a rul
 | Provider A banks | FNB, ABSA, NEDBANK |
 | Provider B banks | FNB, STANDARD BANK, CAPITEC |
 | Provider tie-break order | Provider A, then Provider B |
+| Risk amount tiers | MEDIUM from R5,000.00, HIGH from R20,000.00 |
+| Velocity | window 10 minutes, MEDIUM at 3 attempts, HIGH at 5 |
 
 ### Risk mapping
 
@@ -425,6 +454,8 @@ The final level is the **higher** of the two signals.
 
 The window is (now minus 10 minutes, now], so an attempt exactly 10 minutes earlier is not counted. Every value comes from `RoutingConfig`.
 
+Scoring the same `Transaction` object again does not count as a new attempt. `assess()` returns a `RiskAssessment` (final level, amount tier, velocity tier, attempt count and a reason sentence), and the audit line carries that sentence as `riskReason`, so any level can be re-derived from the line alone.
+
 ### Example decision traces
 
 **Trace 1: low amount**
@@ -432,6 +463,7 @@ The window is (now minus 10 minutes, now], so an attempt exactly 10 minutes earl
 - Input: R300.00, bank FNB, Provider A and Provider B both available.
 - Rules checked, in order: `BankSupportRule` MATCH, `AmountRule-SMALL` MATCH, `AmountRule-LARGE` NO_MATCH.
 - Decision: `PROVIDER_A`, `fallbackUsed=false`, reason "Routed to PROVIDER_A: matched [AmountRule-SMALL]".
+- Risk: first FNB attempt, R300.00, so amount tier LOW and velocity tier LOW, final LOW.
 
 **Trace 2: provider down, fallback**
 
@@ -439,16 +471,23 @@ The window is (now minus 10 minutes, now], so an attempt exactly 10 minutes earl
 - Rules checked, in order: `BankSupportRule` MATCH, `AmountRule-SMALL` MATCH (nominates Provider A), `AmountRule-LARGE` NO_MATCH, `FallbackRule` MATCH.
 - Provider A is nominated but unavailable, so no primary provider qualifies and the fallback engages.
 - Decision: `PROVIDER_B`, `fallbackUsed=true`, reason "Fallback engaged because PROVIDER_A is unavailable; routed to PROVIDER_B".
+- Risk: R300.00 is below R5,000 and this is the first FNB attempt in 10 minutes, so LOW.
+
+**Trace 3: unsupported bank (no fallback)**
+
+- Input: R300.00, bank TYME, any provider state.
+- Rules checked: `BankSupportRule` NO_MATCH. Routing stops there.
+- Decision: no provider, `fallbackUsed=false`, reason "No provider chosen: bank 'TYME' is not supported by any provider (failed BankSupportRule)".
 
 ### Adding Provider C next month
 
 | Changes | Stays the same |
 |---|---|
 | New provider class with id `PROVIDER_C` | `DefaultRoutingEngine` |
-| Its banks and its position in `providerPriority` in `RoutingConfig` | `RouteDecision` and `DecisionLogger` |
-| New rule or rules that nominate `PROVIDER_C` | Existing rules and their tests |
+| Its banks and its position in `providerPriority` in `RoutingConfig` | `RouteDecision`, `DecisionLogger`, `RoutingService` |
+| A new `AmountRoutingRule` instance (its own predicate and provider id) added to the rule list, for example at priority 25 | Existing rules, their priorities and their tests |
 
-`RoutingEngineTest.providerCPlugsInWithoutChangingTheEngine` demonstrates this.
+A new amount tier is a new instance of `AmountRoutingRule`, not an edit to it. `RoutingEngineEdgeCaseTest.providerCTopTierWinsOverTheLargeBandByConfiguredPreference` shows a Provider C tier winning a conflict with the large band through `providerPriority`, while the small and large routes are unchanged.
 
 ### Tradeoffs and assumptions
 
@@ -456,7 +495,10 @@ The window is (now minus 10 minutes, now], so an attempt exactly 10 minutes earl
 - **Rules read config at call time.** A changed threshold takes effect immediately, which lets tests change a value and fail loudly. The cost is that the config is mutable.
 - **Provider cost assumption.** The brief does not say which provider is cheaper. This project assumes Provider A suits small payments and Provider B suits larger ones. Reversing it is a one-value change in the config.
 - **Velocity is counted per bank**, because `Transaction` has no customer identifier. The history is held in memory and is not persisted.
-- **Fallback flag when the fallback cannot serve.** `fallbackUsed` is true whenever the fallback stage engages for a supported bank, even if the fallback provider is also unavailable or does not support the bank. The reason explains which.
+- **Fallback flag when the fallback cannot serve.** The brief says `fallbackUsed` must be true when no primary provider qualifies, so it is true whenever the fallback stage engages for a supported bank, even if the fallback also cannot serve it. In that case no provider is chosen, the trace says `MATCH_NOT_SERVED` or `NO_MATCH`, and the reason says why. An unsupported bank never reaches this stage.
+- **One fallback provider.** With the defaults the fallback (Provider B) is also the large-amount provider, so a large payment cannot be rescued when B is down. The engine says so in the reason instead of retrying B. A second fallback provider is a config and rule change, not an engine change.
+- **Wiring is checked at start-up.** The engine will not be built without a gate rule, with duplicate provider ids or with an invalid `RoutingConfig`. The cost is that a test engine must include a gate rule.
+- **Bank names are normalised on the `Transaction`.** The log shows the normalised name, not exactly what was typed.
 - **Provider simulation is deliberately simple:** success while available, and a typed `ProviderUnavailableException` when switched off. There are no random declines or latency, so demonstrations are repeatable.
 
 ## 12. Automated Testing
@@ -492,20 +534,27 @@ The automated tests cover:
 - **Tie-break:** the provider preference order decides, and flipping it in config flips the result.
 - **Unsupported bank:** no provider and no fallback, even when every provider is down.
 - **Fallback and failure paths:** a provider down, both providers down, and a supported bank that no provider can serve.
-- **Provider C:** a new provider plugs in without any engine change.
-- **Audit logging:** one structured line per decision.
+- **Fallback honesty:** a failed primary provider is not re-tried, the same failure is not repeated in the reason, and unserved fallbacks are marked in the trace.
+- **Engine wiring:** no gate rule, duplicate providers and an invalid config are refused; a second gate explains itself without bank wording; equal priorities keep supplied order; an unregistered provider is reported.
+- **Rules on their own:** each rule's predicate, boundary, type and provider link, plus a new amount tier added as a new instance.
+- **Routing regression matrix:** one table of amount, bank and provider availability with the expected provider and fallback flag, plus the brief's invariants checked across the whole table.
+- **Provider C:** a new provider and tier plug in without any engine change.
+- **Transaction and config:** amount validation, bank normalisation, the double boundary, null/blank/inconsistent config values.
+- **Audit logging:** one structured line per decision, fixed field order, quote and newline injection, risk inputs on the line, and the three README log lines asserted exactly.
 - **Risk:** amount tier boundaries (R4,999.99, R5,000.00, R19,999.99, R20,000.00), the velocity window and its boundary, per-bank counting, and the higher signal winning.
+- **Risk regression matrix:** every amount tier against 1, 3 and 5 attempts, and each risk setting (high amount, both velocity counts, window) changed in turn.
+- **Risk history:** re-scoring the same transaction is not a new attempt, differently written bank names are counted together, and the assessment states its inputs.
 - **Providers:** the success path, the typed failure, and recovery after the provider is switched back on.
 
 ### Latest Test Results
 
 ```text
-Tests run: 64, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 135, Failures: 0, Errors: 0, Skipped: 0
 
 BUILD SUCCESS
 ```
 
-All 64 tests passed across twelve test classes.
+All 135 tests passed across nineteen test classes.
 
 ## 13. Core Design Decisions
 
@@ -561,8 +610,9 @@ This provides more appropriate monetary precision for order calculations, paymen
 - Checkout does not maintain an order payment status. Calling checkout more than once can process the same order again.
 - The application does not capture or validate actual card numbers, bank account details or wallet credentials.
 - The current application demonstrates one selected payment method at a time.
-- The routing layer is demonstrated through tests and is not yet wired into the order checkout flow in `PaynestApplication`.
+- The routing layer is demonstrated through `RoutingDemo` and the tests, and is not yet wired into the order checkout flow in `PaynestApplication`.
 - Provider simulation only models availability. It does not model declines, latency or pricing.
+- There is one fallback provider (see the tradeoffs in Section 11).
 - Risk history is in memory only, is counted per bank, and is not persisted between runs.
 - Routing policy is set through `RoutingConfig` in code. It is not loaded from an external file or environment.
 
