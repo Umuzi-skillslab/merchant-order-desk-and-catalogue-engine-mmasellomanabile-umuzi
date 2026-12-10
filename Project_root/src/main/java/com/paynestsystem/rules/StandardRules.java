@@ -15,6 +15,7 @@ public final class StandardRules {
     public static final int BANK_GATE_PRIORITY = 10;
     public static final int AMOUNT_SMALL_PRIORITY = 20;
     public static final int AMOUNT_LARGE_PRIORITY = 30;
+    public static final int AMOUNT_TOP_TIER_PRIORITY = 25;
     /** Fallback last: only consulted when no primary provider qualifies. */
     public static final int FALLBACK_PRIORITY = 90;
 

@@ -70,12 +70,20 @@ class RoutingRulesTest {
 
     @Test
     void aNewAmountTierIsJustANewInstanceNoExistingClassChanges() {
-        AmountRoutingRule huge = new AmountRoutingRule("AmountRule-HUGE", 25,
-                amount -> amount.compareTo(new BigDecimal("10000")) > 0, () -> "PROVIDER_C");
+        AmountRoutingRule huge = AmountRoutingRule.topTier(25, config);
         assertTrue(huge.matches(tx("10000.01", "FNB")));
         assertFalse(huge.matches(tx("10000.00", "FNB")));
         assertEquals(Optional.of("PROVIDER_C"), huge.providerId());
     }
+
+    @Test
+    void changingTheTopTierThresholdMovesTheBoundary() {
+        config.setTopTierAmountMin(new BigDecimal("8000.00"));
+        AmountRoutingRule top = AmountRoutingRule.topTier(25, config);
+        assertTrue(top.matches(tx("8000.01", "FNB")));
+        assertFalse(top.matches(tx("8000.00", "FNB")));
+    }
+
 
     // ---------- BankSupportRule ----------
 

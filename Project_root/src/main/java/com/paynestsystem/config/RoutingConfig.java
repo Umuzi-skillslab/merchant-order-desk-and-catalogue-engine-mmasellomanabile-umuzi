@@ -23,38 +23,35 @@ import java.util.Set;
  */
 public class RoutingConfig {
 
-
     private List<String> providerPriority = List.of(ProviderA.ID, ProviderB.ID);
 
     private BigDecimal smallAmountMax = new BigDecimal("500.00");
 
-
     private String smallAmountProviderId = ProviderA.ID;
 
     private String largeAmountProviderId = ProviderB.ID;
- 
+
     private String fallbackProviderId = ProviderB.ID;
+
+    // amounts ABOVE this go to the top-tier provider, if the top-tier rule is added
+    private BigDecimal topTierAmountMin = new BigDecimal("10000.00");
+
+    //the provider that handles the top tier
+    private String topTierProviderId = "PROVIDER_C";
 
     private Map<String, Set<String>> supportedBanks = normaliseBanks(Map.of(
             ProviderA.ID, Set.of("FNB", "ABSA", "NEDBANK"),
             ProviderB.ID, Set.of("FNB", "STANDARD BANK", "CAPITEC")));
 
-
-
     private BigDecimal mediumRiskAmount = new BigDecimal("5000.00");
 
-  
     private BigDecimal highRiskAmount = new BigDecimal("20000.00");
 
-    
     private Duration velocityWindow = Duration.ofMinutes(10);
 
-   
     private int velocityMediumCount = 3;
 
     private int velocityHighCount = 5;
-
-   
 
     public boolean isBankSupported(String bank) {
         String key = BankNames.normalise(bank);
@@ -71,6 +68,9 @@ public class RoutingConfig {
      */
     public void validate() {
         check(smallAmountMax.signum() > 0, "smallAmountMax must be greater than zero");
+        
+        check(topTierAmountMin.compareTo(smallAmountMax) > 0,
+                "topTierAmountMin must be above smallAmountMax");
         check(mediumRiskAmount.signum() > 0, "mediumRiskAmount must be greater than zero");
         check(mediumRiskAmount.compareTo(highRiskAmount) <= 0,
                 "mediumRiskAmount must not be above highRiskAmount");
@@ -104,7 +104,6 @@ public class RoutingConfig {
         });
         return Map.copyOf(copy);
     }
-
 
     public List<String> getProviderPriority() {
         return providerPriority;
@@ -144,6 +143,26 @@ public class RoutingConfig {
 
     public void setFallbackProviderId(String fallbackProviderId) {
         this.fallbackProviderId = requireText(fallbackProviderId, "fallbackProviderId");
+    }
+
+    
+    public BigDecimal getTopTierAmountMin() {
+        return topTierAmountMin;
+    }
+
+    
+    public void setTopTierAmountMin(BigDecimal topTierAmountMin) {
+        this.topTierAmountMin = Objects.requireNonNull(topTierAmountMin, "topTierAmountMin is required");
+    }
+
+    
+    public String getTopTierProviderId() {
+        return topTierProviderId;
+    }
+
+    
+    public void setTopTierProviderId(String topTierProviderId) {
+        this.topTierProviderId = requireText(topTierProviderId, "topTierProviderId");
     }
 
     public Map<String, Set<String>> getSupportedBanks() {

@@ -23,6 +23,7 @@ public class AmountRoutingRule extends AbstractRoutingRule {
     public static final String SMALL_NAME = "AmountRule-SMALL";
     public static final String LARGE_NAME = "AmountRule-LARGE";
 
+    public static final String TOP_TIER_NAME = "AmountRule-TOP-TIER";
     private final Predicate<BigDecimal> amountTest;
     private final Supplier<String> providerId;
 
@@ -43,6 +44,12 @@ public class AmountRoutingRule extends AbstractRoutingRule {
         return new AmountRoutingRule(LARGE_NAME, priority,
                 amount -> amount.compareTo(config.getSmallAmountMax()) > 0,
                 config::getLargeAmountProviderId);
+    }
+
+    public static AmountRoutingRule topTier(int priority, RoutingConfig config) {
+    return new AmountRoutingRule(TOP_TIER_NAME, priority,
+            amount -> amount.compareTo(config.getTopTierAmountMin()) > 0,
+            config::getTopTierProviderId);
     }
 
     @Override

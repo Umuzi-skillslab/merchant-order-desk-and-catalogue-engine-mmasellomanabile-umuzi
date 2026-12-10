@@ -11,6 +11,7 @@ import com.paynestsystem.rules.BankSupportRule;
 import com.paynestsystem.rules.FallbackRule;
 import com.paynestsystem.rules.RoutingRule;
 import com.paynestsystem.rules.RuleType;
+import com.paynestsystem.rules.StandardRules;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -242,6 +243,21 @@ class RoutingEngineEdgeCaseTest {
         }
     }
 
+        @Test
+    void whenQualifyingProvidersAreNotInProviderPriorityTheAlphabeticalIdDecides() {
+        config.setProviderPriority(List.of()); // neither provider is listed
+        List<RoutingRule> rules = List.of(
+                new BankSupportRule(10, config),
+                new Nominating("ToB", 20, "PROVIDER_B"),   // B is nominated first
+                new Nominating("ToA", 25, "PROVIDER_A"));
+        DefaultRoutingEngine e = new DefaultRoutingEngine(rules, List.of(providerA, providerB), config);
+
+        RouteDecision decision = e.route(tx("300.00", "FNB"));
+
+        assertEquals("PROVIDER_A", decision.getSelectedProvider().getId()); // A comes before B alphabetically
+        assertTrue(decision.getReason().contains("chose PROVIDER_A over [PROVIDER_B]"));
+    }
+
     // ---------- Provider C: new tier plugs in, engine untouched ----------
 
     @Test
@@ -250,8 +266,9 @@ class RoutingEngineEdgeCaseTest {
         config.setSupportedBanks(Map.of(
                 "PROVIDER_A", Set.of("FNB"), "PROVIDER_B", Set.of("FNB"), "PROVIDER_C", Set.of("FNB")));
         config.setProviderPriority(List.of("PROVIDER_C", "PROVIDER_A", "PROVIDER_B"));
-        AmountRoutingRule huge = new AmountRoutingRule("AmountRule-HUGE", 25,
-                amount -> amount.compareTo(new BigDecimal("10000")) > 0, () -> "PROVIDER_C");
+
+         AmountRoutingRule huge = AmountRoutingRule.topTier(StandardRules.AMOUNT_TOP_TIER_PRIORITY, config);   
+
         List<RoutingRule> rules = new java.util.ArrayList<>(standardRules(config));
         rules.add(huge);
         DefaultRoutingEngine withC = new DefaultRoutingEngine(rules, List.of(providerA, providerB, providerC), config);

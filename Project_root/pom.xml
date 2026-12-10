@@ -25,6 +25,11 @@
             <version>${junit.jupiter.version}</version>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>2.2.224</version>
+        </dependency>
     </dependencies>
 
     <build>
@@ -38,6 +43,7 @@
                     <target>21</target>
                 </configuration>
             </plugin>
+
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>exec-maven-plugin</artifactId>
@@ -45,7 +51,16 @@
                 <configuration>
                     <mainClass>com.paynestsystem.app.PaynestApplication</mainClass>
                 </configuration>
+                <executions>
+                    <execution>
+                        <id>reliability-demo</id>
+                        <configuration>
+                            <mainClass>com.paynestsystem.app.ReliabilityDemo</mainClass>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
+
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
