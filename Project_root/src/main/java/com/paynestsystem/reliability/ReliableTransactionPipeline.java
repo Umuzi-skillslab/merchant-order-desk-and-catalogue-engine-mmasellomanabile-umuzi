@@ -71,21 +71,23 @@ public class ReliableTransactionPipeline {
         }
         Objects.requireNonNull(transaction, "transaction is required");
 
+               String key = idempotencyKey.strip();
+
         // 1. Seen before? Replay the saved outcome and stop.
-        TransactionRecord existing = store.findByIdempotencyKey(idempotencyKey).orElse(null);
+        TransactionRecord existing = store.findByIdempotencyKey(key).orElse(null);
         if (existing != null) {
             return replay(existing, transaction);
         }
 
         // 2. First arrival: save PENDING. If someone else saved the same key a moment ago,
         //    the store refuses and we replay their row instead.
-        TransactionRecord record = TransactionRecord.pending(idempotencyKey, transaction, now());
+        TransactionRecord record = TransactionRecord.pending(key, transaction, now());
         try {
             store.save(record);
         } catch (DuplicateIdempotencyKeyException lostTheRace) {
-            TransactionRecord winner = store.findByIdempotencyKey(idempotencyKey)
+            TransactionRecord winner = store.findByIdempotencyKey(key)
                     .orElseThrow(() -> new IllegalStateException(
-                            "Key reported as duplicate but no record found: " + idempotencyKey));
+                            "Key reported as duplicate but no record found: " + key));
             return replay(winner, transaction);
         }
         log("RECEIVED", record, null);

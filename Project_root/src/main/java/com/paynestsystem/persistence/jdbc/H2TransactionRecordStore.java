@@ -96,7 +96,7 @@ public class H2TransactionRecordStore implements TransactionRecordStore {
         Objects.requireNonNull(record, "record is required");
         String sql = "UPDATE transaction_record SET status = ?, provider_id = ?, routing_summary = ?, "
                 + "risk_level = ?, risk_summary = ?, failure_reason = ?, updated_at = ? "
-                + "WHERE id = ? AND idempotency_key = ?";
+                + "WHERE id = ? AND idempotency_key = ? AND status IN ('PENDING', 'ROUTED')";
         int changed;
         try (Connection c = open(); PreparedStatement ps = c.prepareStatement(sql)) {
             int i = 1;
@@ -114,8 +114,11 @@ public class H2TransactionRecordStore implements TransactionRecordStore {
             throw new PersistenceException("Could not update record " + record.getId(), e);
         }
         if (changed == 0) {
-            if (findById(record.getId()).isEmpty()) {
-                throw new IllegalArgumentException("Cannot update unknown record: " + record.getId());
+            TransactionRecord saved = findById(record.getId()).orElseThrow(() ->
+        new IllegalArgumentException("Cannot update unknown record: " + record.getId()));
+        if (saved.getStatus().isFinal()) {
+        throw new IllegalStateException(
+            "Record " + record.getId() + " is already " + saved.getStatus() + " and cannot change");
             }
             throw new IllegalArgumentException("The idempotency key of a record can never change");
         }

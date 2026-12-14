@@ -135,6 +135,15 @@ class ReliableTransactionPipelineTest {
         assertTrue(saved.getRoutingSummary().contains("Routed to PROVIDER_A"));
         assertNull(saved.getFailureReason());
     }
+    @Test
+    void spacesAroundAKeyDoNotCreateASecondPayment() {
+        standard().process("key-1", tx("300.00"));
+        PipelineResult retry = standard().process("  key-1 ", tx("300.00"));
+
+        assertTrue(retry.duplicate());
+        assertEquals(1, provider.calls.get());
+        assertEquals(1, realStore.findAll().size());
+    }
 
     @Test
     void everyStepWritesOneSupportLogLine() {

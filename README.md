@@ -287,7 +287,7 @@ The order summary uses a thousands separator, while payment messages display the
 `RoutingDemo` wires the config, rules, providers, risk evaluator and logger through `RoutingService`, runs the three required scenarios (low amount, unsupported bank, fallback) and prints one audit line for each.
 
 ```bash
-mvn compile exec:java -Dexec.mainClass=com.paynestsystem.app.RoutingDemo
+mvn compile exec:java@routing-demo
 ```
 
 Expected output:
@@ -626,7 +626,7 @@ PENDING -> ROUTED -> COMPLETED
 
 - `PENDING`: saved, nothing decided yet.
 - `ROUTED`: routing and risk are done and a provider has been chosen.
-- `COMPLETED` and `FAILED` are final. A final row can never change again, so reporting can never turn a `FAILED` row into a success.
+- `COMPLETED` and `FAILED` are final. A final row can never change again, so reporting can never turn a `FAILED` row into a success. Both stores refuse to update a final row, even from a stale copy.
 - A row cannot skip from `PENDING` to `COMPLETED`, and it cannot go back to an earlier status.
 
 ### How one attempt is processed
@@ -665,7 +665,7 @@ One table, `transaction_record`, one row per payment attempt, created by `H2Sche
 - **`UNIQUE (idempotency_key)`**: the database itself refuses a second row for the same client reference, even when two requests arrive at the same instant. This is the final guard behind the pipeline's own check.
 - **`CHECK (status IN ('PENDING','ROUTED','COMPLETED','FAILED'))`**: a bug or typo cannot store a status outside the allowed set.
 - **`DECIMAL(19,2)`**: exact Rand and cents, never floating point, matching the `BigDecimal` used everywhere else.
-- **Indexes**: `status` (reports count rows by status) and `created_at` (records are listed oldest first). The unique key has its own index.
+- **Indexes**: `status` (used to find stuck rows) and `created_at` (records are listed oldest first). The unique key has its own index.
 - **Migrations**: every statement is `IF NOT EXISTS`, so applying the schema twice changes nothing. A future change is added as a new numbered statement list in `H2Schema`, never by editing the existing `CREATE TABLE`.
 
 ### Policy notes
@@ -756,7 +756,7 @@ ORDER BY updated_at;
 
 **Why nobody was charged twice.** The first arrival for each key saved a `PENDING` row and went through routing, risk scoring and the provider. Every later arrival found the saved row and returned it, with no second provider call. Where retries landed at the same instant, the `UNIQUE` constraint on `idempotency_key` refused the extra inserts, and the pipeline replayed the winner's row instead. `aStormOfIdenticalRequestsPostsExactlyOnce` releases 8 identical requests at once and checks that exactly one is processed, the provider is called once and one row is stored. `manyRequestsAtOnceWithTheSameKeyStoreExactlyOneRecord` checks the same at the database level.
 
-**How we saw it.** The support log filled with `event=DUPLICATE` lines. The report still counted each payment once, because replays are not counted, and paid-out totals matched the real payments. A request that reused a key with a different amount was refused as `CONFLICT` and flagged to the merchant as a bug on their side.
+**How we saw it.** The support log filled with `event=DUPLICATE` lines. The report still counted each payment once, because replays are not counted, and paid-out totals matched the real payments. A request that reused a key with a different amount was refused as `CONFLICT` and logged and refused, because it points to a bug on their side.
 
 **What was less clean.** Retries that arrived while the first request was still running received a `ROUTED` row and had to be told "in progress" rather than "done". If the process stops during a provider call, the row stays `ROUTED` with an unknown provider outcome, and it has to be reconciled by hand using the stuck-rows query above.
 
@@ -807,7 +807,7 @@ The automated tests cover:
 - **Risk history:** re-scoring the same transaction is not a new attempt, differently written bank names are counted together, and the assessment states its inputs.
 - **Providers:** the success path, the typed failure, and recovery after the provider is switched back on.
 - **Status flow and record (Capstone 5):** `PENDING` can be routed or failed, `ROUTED` can be completed or failed, nothing can skip ahead or go back, final rows never change, and a failure needs a reason.
-- **Store contract (Capstone 5):** one shared contract test is run against both the in-memory store and the H2 store, covering find by id and by key, a duplicate key being refused, updates, snapshots and listing oldest first.
+- **Store contract (Capstone 5):** one shared contract test is run against both the in-memory store and the H2 store, covering find by id and by key, a duplicate key being refused, updates, snapshots, a stale copy being unable to overwrite a final status, and listing oldest first.
 - **H2 store (Capstone 5):** saved records survive a restart, the database itself refuses a duplicate key and an unknown status, amounts finer than a cent are rejected instead of rounded, and 8 simultaneous saves of one key store exactly one record.
 - **Pipeline idempotency (Capstone 5):** a replay posts nothing new, a replayed `FAILED` attempt stays failed, a retry with a different timestamp is the same payment, the same key for a different payment is refused, a blank key is rejected, losing a race replays the winner, and 8 simultaneous identical requests post exactly once.
 - **Pipeline failure handling (Capstone 5):** a declined provider, a provider that is down, a provider crash, a routing crash, a risk crash and no provider chosen all end as `FAILED` with a reason.
@@ -820,12 +820,12 @@ The automated tests cover:
 ### Latest Test Results
 
 ```text
-Tests run: 225, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 230, Failures: 0, Errors: 0, Skipped: 0
 
 BUILD SUCCESS
 ```
 
-All 225 tests passed across twenty-seven test classes.
+All 230 tests passed across twenty-seven test classes.
 
 ## 15. Core Design Decisions
 
@@ -894,6 +894,7 @@ This provides more appropriate monetary precision for order calculations, paymen
 - The H2 database is a local file used by one process at a time. It is not set up for several application instances.
 - A row left in `ROUTED` after a crash is not resolved automatically. It has to be reconciled by hand against the provider.
 - `FAILED` is final, so retrying a failed payment needs a new idempotency key.
+- A provider error such as a timeout is recorded as `FAILED`, although a real provider may already have moved the money.
 - Saved attempts are never archived or deleted by the application, apart from wiping the local database by hand.
 
 ## 17. Future Improvements
@@ -917,7 +918,7 @@ Possible future extensions include:
 
 ## 18. System Design
 
-The project includes a two-page class diagram in the `Diagram` folder.
+The project includes a three-page class diagram in the `Diagram` folder.
 
 [View ClassDiagram.pdf](Diagram/ClassDiagram.pdf)
 
@@ -941,13 +942,17 @@ It shows the implementation relationships between the payment interface and its 
 
 - Transaction
 - RoutingEngine and DefaultRoutingEngine
-- RouteDecision and DecisionLogger
+- RouteDecision, DecisionLogger and RoutingService
 - RoutingConfig
 - RoutingRule, AbstractRoutingRule, RuleType, BankSupportRule, AmountRoutingRule and FallbackRule
 - PaymentProvider, BasePaymentProvider, ProviderA, ProviderB and ProviderUnavailableException
 - RiskEvaluator, BasicRiskEvaluator, RiskLevel, TransactionHistory and InMemoryTransactionHistory
 
 It shows the interfaces and their implementations, the rule hierarchy, which classes read `RoutingConfig`, and how the engine builds a `RouteDecision` from the rules and providers.
+
+**Page 3: Capstone 5 (durable payment attempts and reliability)**
+
+It shows the pipeline, the saved record and its statuses, the two stores behind `TransactionRecordStore`, and the report classes.
 
 The routing design, including the rule priority table, decision flow and example traces, is documented in Section 11. The Capstone 5 design, including the status flow and schema, is documented in Section 12.
 

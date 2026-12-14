@@ -51,14 +51,21 @@
                 <configuration>
                     <mainClass>com.paynestsystem.app.PaynestApplication</mainClass>
                 </configuration>
+                
                 <executions>
-                    <execution>
-                        <id>reliability-demo</id>
-                        <configuration>
-                            <mainClass>com.paynestsystem.app.ReliabilityDemo</mainClass>
-                        </configuration>
-                    </execution>
-                </executions>
+    <execution>
+        <id>reliability-demo</id>
+        <configuration>
+        <mainClass>com.paynestsystem.app.ReliabilityDemo</mainClass>
+        </configuration>
+    </execution>
+    <execution>
+        <id>routing-demo</id>
+        <configuration>
+            <mainClass>com.paynestsystem.app.RoutingDemo</mainClass>
+        </configuration>
+    </execution>
+</executions>
             </plugin>
 
             <plugin>

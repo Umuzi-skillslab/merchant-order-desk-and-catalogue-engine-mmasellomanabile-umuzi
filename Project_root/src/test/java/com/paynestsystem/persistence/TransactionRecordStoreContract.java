@@ -123,6 +123,14 @@ abstract class TransactionRecordStoreContract {
         assertThrows(IllegalArgumentException.class, () -> store.update(pending("key-1", T0)));
     }
 
+        @Test
+    void amountsFinerThanACentAreNotStored() {
+        Transaction tx = new Transaction(new BigDecimal("10.005"), "FNB", T0);
+        assertThrows(IllegalArgumentException.class,
+                () -> store.save(TransactionRecord.pending("key-1", tx, T0)));
+        assertTrue(store.findAll().isEmpty());
+    }
+
     @Test
     void findAllReturnsEveryRecordOldestFirst() {
         TransactionRecord later = pending("key-later", T0.plusSeconds(60));
@@ -132,5 +140,24 @@ abstract class TransactionRecordStoreContract {
         List<TransactionRecord> all = store.findAll();
         assertEquals(List.of("key-earlier", "key-later"),
                 all.stream().map(TransactionRecord::getIdempotencyKey).toList());
+    }
+
+    @Test
+void staleCopyCannotOverwriteAFinalStatus() {
+    TransactionRecord r = pending("key-1", T0);
+    store.save(r);
+    r.markRouted("PROVIDER_A", "Routed to PROVIDER_A", RiskLevel.LOW, "low risk", T0.plusSeconds(1));
+    store.update(r);
+
+    TransactionRecord first = store.findById(r.getId()).orElseThrow();
+    TransactionRecord stale = store.findById(r.getId()).orElseThrow();
+    first.markFailed("declined", T0.plusSeconds(2));
+    store.update(first);
+    stale.markCompleted(T0.plusSeconds(3));
+
+    assertThrows(IllegalStateException.class, () -> store.update(stale));
+    TransactionRecord saved = store.findById(r.getId()).orElseThrow();
+    assertEquals(TransactionStatus.FAILED, saved.getStatus());
+    assertEquals("declined", saved.getFailureReason());
     }
 }

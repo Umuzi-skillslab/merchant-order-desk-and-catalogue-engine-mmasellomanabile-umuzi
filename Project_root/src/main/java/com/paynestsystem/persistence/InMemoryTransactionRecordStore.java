@@ -22,6 +22,10 @@ public class InMemoryTransactionRecordStore implements TransactionRecordStore {
     @Override
     public synchronized void save(TransactionRecord record) {
         Objects.requireNonNull(record, "record is required");
+        
+                if (record.getTransaction().getAmount().stripTrailingZeros().scale() > 2) {
+            throw new IllegalArgumentException("Amount has more than 2 decimal places");
+        }
         if (byId.containsKey(record.getId())) {
             throw new IllegalArgumentException("Record id already saved: " + record.getId());
         }
@@ -42,6 +46,10 @@ public class InMemoryTransactionRecordStore implements TransactionRecordStore {
         }
         if (!existing.getIdempotencyKey().equals(record.getIdempotencyKey())) {
             throw new IllegalArgumentException("The idempotency key of a record can never change");
+        }
+        if (existing.getStatus().isFinal()) {
+            throw new IllegalStateException(
+                    "Record " + record.getId() + " is already " + existing.getStatus() + " and cannot change");
         }
         byId.put(record.getId(), copy(record));
     }
