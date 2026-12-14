@@ -1,4 +1,4 @@
-# PayNest: Merchant Order Desk, Unified Checkout and Smart Rails Routing
+# PayNest: Merchant Order Desk, Unified Checkout, Smart Rails Routing and Durable Payment Attempts
 
 ## 1. Overview
 
@@ -9,12 +9,15 @@ This repository contains:
 - **Capstone 1: Merchant Order Desk and Catalogue Engine**
 - **Capstone 3: Unified Checkout Across Payment Rails**
 - **Capstone 4: Smart Rails Selection and Transaction Risk**
+- **Capstone 5: Durable Payment Attempts and Operations-Grade Reliability**
 
 The application manages customers, products and orders. It also allows customers to pay for an order using one of three supported payment methods: card, Electronic Funds Transfer (EFT), or digital wallet.
 
 All payment methods use a single checkout flow through the `PaymentMethod` interface.
 
 Capstone 4 adds a policy-driven routing layer. For every payment attempt (amount, bank, timestamp) it decides which upstream processor ("Provider A" or "Provider B") should handle it, assigns a risk level, and records why the decision was made in an audit-friendly form.
+
+Capstone 5 makes every payment attempt durable and safe to retry. Each attempt is saved in a file-backed H2 database under a client-supplied idempotency key. Sending the same key again replays the saved outcome instead of posting the payment a second time, and a restart does not forget anything. A report summarises what was saved.
 
 The design separates responsibilities:
 
@@ -27,7 +30,10 @@ The design separates responsibilities:
 - **Routing package:** Holds the routing engine, the `RouteDecision` result, the audit logger and `RoutingService`, which routes, risk-scores and logs each attempt in a fixed order.
 - **Providers package:** Holds the simulated upstream processors (Provider A and Provider B).
 - **Risk package:** Holds the risk evaluator and the small transaction history it uses.
-- **Application package:** Demonstrates the complete order and checkout workflow.
+- **Reliability package:** Holds the saved payment attempt (`TransactionRecord`), its status rules (`TransactionStatus`), and `ReliableTransactionPipeline`, which handles one attempt from start to finish and saves every step.
+- **Persistence package:** Holds the `TransactionRecordStore` interface, an in-memory store, and the H2 store and schema (`persistence.jdbc`).
+- **Reporting package:** Holds `ReportGenerator` and `TransactionReport`, which summarise the saved attempts.
+- **Application package:** Demonstrates the order and checkout workflow, the routing layer and the reliability pipeline.
 
 ## 2. Project Structure
 
@@ -39,10 +45,13 @@ merchant-order-desk-and-catalogue-engine-mmasellomanabile-umuzi/
 │   └── ClassDiagram.pdf
 └── Project_root/
     ├── pom.xml
+    ├── data/                         (created on first run of the demo, ignored by Git)
+    │   └── paynest.mv.db
     └── src/
         ├── main/java/com/paynestsystem/
         │   ├── app/
         │   │   ├── PaynestApplication.java
+        │   │   ├── ReliabilityDemo.java
         │   │   └── RoutingDemo.java
         │   ├── config/
         │   │   └── RoutingConfig.java
@@ -58,12 +67,30 @@ merchant-order-desk-and-catalogue-engine-mmasellomanabile-umuzi/
         │   │   ├── EftPayment.java
         │   │   ├── WalletPayment.java
         │   │   └── PaymentProcessor.java
+        │   ├── persistence/
+        │   │   ├── TransactionRecordStore.java
+        │   │   ├── InMemoryTransactionRecordStore.java
+        │   │   ├── DuplicateIdempotencyKeyException.java
+        │   │   ├── PersistenceException.java
+        │   │   └── jdbc/
+        │   │       ├── H2Schema.java
+        │   │       └── H2TransactionRecordStore.java
         │   ├── providers/
         │   │   ├── PaymentProvider.java
         │   │   ├── BasePaymentProvider.java
         │   │   ├── ProviderA.java
         │   │   ├── ProviderB.java
         │   │   └── ProviderUnavailableException.java
+        │   ├── reliability/
+        │   │   ├── IdempotencyConflictException.java
+        │   │   ├── PipelinePolicy.java
+        │   │   ├── PipelineResult.java
+        │   │   ├── ReliableTransactionPipeline.java
+        │   │   ├── TransactionRecord.java
+        │   │   └── TransactionStatus.java
+        │   ├── reporting/
+        │   │   ├── ReportGenerator.java
+        │   │   └── TransactionReport.java
         │   ├── risk/
         │   │   ├── RiskEvaluator.java
         │   │   ├── RiskLevel.java
@@ -102,8 +129,21 @@ merchant-order-desk-and-catalogue-engine-mmasellomanabile-umuzi/
             │   └── RoutingConfigTest.java
             ├── payment/
             │   └── PaymentMethodTest.java
+            ├── persistence/
+            │   ├── H2TransactionRecordStoreTest.java
+            │   ├── InMemoryTransactionRecordStoreTest.java
+            │   └── TransactionRecordStoreContract.java
             ├── providers/
             │   └── ProviderTest.java
+            ├── reliability/
+            │   ├── FlakyStore.java
+            │   ├── ReliablePipelineWithH2Test.java
+            │   ├── ReliableTransactionPipelineTest.java
+            │   ├── TransactionRecordTest.java
+            │   └── TransactionStatusTest.java
+            ├── reporting/
+            │   ├── ReportGeneratorTest.java
+            │   └── ReportWithH2Test.java
             ├── risk/
             │   ├── BasicRiskEvaluatorTest.java
             │   └── RiskMatrixTest.java
@@ -123,6 +163,8 @@ merchant-order-desk-and-catalogue-engine-mmasellomanabile-umuzi/
 ```
 
 The `payment` package holds the customer-facing payment methods (card, EFT, wallet). The `providers` package holds the upstream processors that the routing engine chooses between. They are separate concerns.
+
+The `data/` folder holds the H2 database file. It is created the first time the Capstone 5 demo runs and is listed in `.gitignore`, so it is never committed.
 
 ## 3. Features
 
@@ -158,11 +200,23 @@ The `payment` package holds the customer-facing payment methods (card, EFT, wall
 - Refuse an engine with no gate rule and refuse an invalid configuration, so mistakes fail at start-up.
 - Write one structured, injection-safe audit line per decision.
 
+### Durable Payment Attempts and Reliability
+- Save every payment attempt in a file-backed H2 database, so nothing is lost on restart.
+- Accept a client idempotency key. The first arrival is processed once. Every later arrival replays the saved outcome and posts nothing new.
+- Refuse the same key reused for a different amount or bank.
+- Move each attempt through a fixed status flow (`PENDING`, `ROUTED`, `COMPLETED`, `FAILED`) that cannot go backwards.
+- Save the attempt as `ROUTED` before the provider is called, so a crash leaves an honest record.
+- End every problem as `FAILED` with a readable reason, and never report `COMPLETED` unless that status was saved.
+- Choose how strict to be (`standard`, `strict`, `routeOnly`) through `PipelinePolicy`.
+- Write one structured, injection-safe support log line per step.
+- Produce a report of attempts by status, failures, money paid out, money still in flight and payments completed per provider.
+
 ## 4. Technologies Used
 
 - Java 21
 - Maven
 - JUnit 5
+- H2 Database (file-backed, accessed through JDBC)
 - VS Code
 - Git and GitHub
 
@@ -252,6 +306,49 @@ Each line is one decision. In scenario 3 the FNB attempt is the second FNB attem
 ```bash
 mvn test -Dtest=RoutingScenariosTest
 ```
+
+### Running the Capstone 5 reliability demonstration
+
+`ReliabilityDemo` sends five payments (`demo-001` to `demo-005`) through `ReliableTransactionPipeline` into the H2 file `data/paynest.mv.db`, then prints the report.
+
+```bash
+mvn compile exec:java@reliability-demo
+```
+
+**Run it twice without deleting `data/`.**
+
+- **First run (empty database):** each payment is processed for the first time. The support log shows `RECEIVED`, then `ROUTED`, then `COMPLETED` for each payment that can be paid. `demo-004` (bank TYME, which no provider supports) goes straight from `RECEIVED` to `FAILED`. Each result line ends with `(new)`.
+- **Second run:** the same five keys are replayed from the database. Nothing is posted again and the report does not change.
+
+Output of the second run (the ids are random, so yours will differ):
+
+```text
+--- Sending payments ---
+PIPELINE event=DUPLICATE key="demo-001" id=58b080ce-ed61-4063-bde4-e1a780174e21 status=COMPLETED provider=PROVIDER_A risk=LOW
+demo-001 -> COMPLETED  (duplicate: replayed from the database)
+PIPELINE event=DUPLICATE key="demo-002" id=dec7d0a0-21d1-4213-a7ae-90cbbc7f6768 status=COMPLETED provider=PROVIDER_A risk=LOW
+demo-002 -> COMPLETED  (duplicate: replayed from the database)
+PIPELINE event=DUPLICATE key="demo-003" id=15f6e779-1013-4a12-8607-f518a8060144 status=COMPLETED provider=PROVIDER_B risk=HIGH
+demo-003 -> COMPLETED  (duplicate: replayed from the database)
+PIPELINE event=DUPLICATE key="demo-004" id=f2b5d003-6601-4308-ab66-cf8beb4f0ae5 status=FAILED provider=NONE risk=LOW
+demo-004 -> FAILED  (duplicate: replayed from the database)
+PIPELINE event=DUPLICATE key="demo-005" id=eebf1a83-b3b0-48f2-8e0f-1bcfae23cad2 status=COMPLETED provider=PROVIDER_B risk=MEDIUM
+demo-005 -> COMPLETED  (duplicate: replayed from the database)
+
+PayNest payment report (all saved attempts)
+Attempts received: 5 (one per idempotency key; replays are not counted)
+By status: PENDING 0, ROUTED 0, COMPLETED 4, FAILED 1
+Finished: 5 | Failed: 1 (20.0%)
+Paid out (COMPLETED only): R33750.50
+Failed volume: R120.00
+In flight (PENDING + ROUTED): R0.00
+Requested in total: R33870.50
+Completed by provider:
+  PROVIDER_A: 2 payment(s), R750.50
+  PROVIDER_B: 2 payment(s), R33000.00
+```
+
+To start again from an empty database, follow the wipe steps in Section 13.
 
 ## 8. Payment Architecture
 
@@ -424,7 +521,7 @@ Priorities are defined once, as named constants in `StandardRules`. Gaps of 10 l
 1. **Gate:** if any gate rule fails, return no provider, `fallbackUsed=false`, and the gate's own reason (for the bank gate: the bank is not supported by any provider). Fallback rules are never consulted. The engine refuses to be built without at least one gate rule, so this guarantee cannot be lost by forgetting to register it.
 2. **Primary rules** run in priority order. Each match nominates a provider.
 3. **Qualify:** a nominated provider must be registered, available, and support the bank.
-4. **Tie-break:** if more than one provider qualifies, the order of `providerPriority` in the config decides, and the reason states that a tie-break was used. The order is deterministic.
+4. **Tie-break:** if more than one provider qualifies, the order of `providerPriority` in the config decides, and the reason states that a tie-break was used. A provider that is not listed in `providerPriority` ranks after every listed provider. If two or more qualifying providers are both unlisted (or tie in any other way), the final tie-break is the provider ID in alphabetical order, so `PROVIDER_A` is chosen over `PROVIDER_B`. The result is always deterministic, but it means a newly added provider should be added to `providerPriority`, so that its position is a decision rather than an accident of its name.
 5. **Fallback:** if the bank is supported but no primary provider qualifies, `fallbackUsed=true` and the reason states why. A fallback never re-tries a provider that was already tried as a primary choice. If the fallback cannot serve the transaction, there is still no provider, the trace shows `FallbackRule:MATCH_NOT_SERVED` (or `NO_MATCH`), and the reason says why.
 
 Bank names are normalised once (`BankNames`: trim, collapse spaces, upper-case) when a `Transaction` is created, so routing, the risk history and the log always agree.
@@ -501,7 +598,171 @@ A new amount tier is a new instance of `AmountRoutingRule`, not an edit to it. `
 - **Bank names are normalised on the `Transaction`.** The log shows the normalised name, not exactly what was typed.
 - **Provider simulation is deliberately simple:** success while available, and a typed `ProviderUnavailableException` when switched off. There are no random declines or latency, so demonstrations are repeatable.
 
-## 12. Automated Testing
+## 12. Durable Payment Attempts and Reliability (Capstone 5)
+
+### Business problem
+
+Payments get retried. Browsers resend, webhooks arrive twice and servers restart. Without a durable record, a retry can charge a customer twice and a crash can leave nobody knowing what happened. PayNest therefore saves every payment attempt before and after each step, so that a retry replays the saved outcome and a restart forgets nothing.
+
+### Architecture: one job per part
+
+| Part | Package | Job |
+|---|---|---|
+| Record and status | `reliability` | `TransactionRecord` is one saved attempt. `TransactionStatus` defines the only allowed status moves. |
+| Pipeline | `reliability` | `ReliableTransactionPipeline` handles one attempt: idempotency check, routing, risk, provider call, and saving every step. `PipelinePolicy` and `PipelineResult` are its settings and its answer. |
+| Store | `persistence` | `TransactionRecordStore` is the interface. `InMemoryTransactionRecordStore` and `H2TransactionRecordStore` implement it, and `TransactionRecordStoreContract` holds both to the same rules. |
+| Schema | `persistence.jdbc` | `H2Schema` builds the table and indexes. |
+| Reporting | `reporting` | `ReportGenerator` reads the saved rows and builds a `TransactionReport`. |
+
+The pipeline reuses the Capstone 4 routing engine and risk evaluator unchanged.
+
+### Status flow
+
+```text
+PENDING -> ROUTED -> COMPLETED
+   \          \
+    +----------+--> FAILED
+```
+
+- `PENDING`: saved, nothing decided yet.
+- `ROUTED`: routing and risk are done and a provider has been chosen.
+- `COMPLETED` and `FAILED` are final. A final row can never change again, so reporting can never turn a `FAILED` row into a success.
+- A row cannot skip from `PENDING` to `COMPLETED`, and it cannot go back to an earlier status.
+
+### How one attempt is processed
+
+1. A blank idempotency key is rejected before anything happens.
+2. If the key has been seen, the saved row is replayed and the work stops. Nothing is routed, scored or sent to a provider.
+3. Otherwise a `PENDING` row is saved. If another request saved the same key a moment earlier, the store refuses and the winner's row is replayed instead.
+4. The transaction is routed and risk-scored. A routing or risk error, no provider, or a rejection by risk policy ends the attempt as `FAILED`.
+5. The row is saved as `ROUTED` **before** the provider is called.
+6. The provider is called (unless the policy is `routeOnly`) and the row is saved as `COMPLETED`, or as `FAILED` with the reason.
+
+Every step writes one support log line.
+
+### Idempotency and failure policy
+
+- The idempotency key is the client's reference. The first arrival creates the row. Every later arrival with that key replays the saved row.
+- The same key with a different amount or bank is refused with `IdempotencyConflictException`. Other differences, such as a different timestamp on a retry, are still treated as the same payment.
+- Any problem ends as `FAILED` with a readable reason: routing error, risk error, no provider, provider declined or down, provider crash, or rejected by risk policy.
+- `FAILED` is final. Replaying the same key returns the same `FAILED` row. A real retry needs a new key.
+- The row is saved as `ROUTED` before the provider is called, so a crash during the call leaves an honest "outcome unknown" row and never a missing one.
+- If the database itself breaks, the caller gets a `PersistenceException`. Nothing is ever reported as `COMPLETED` unless that status was saved.
+- A duplicate that arrives while the first request is still running gets the saved row as it is (`PENDING` or `ROUTED`) with `duplicate=true`. `succeeded()` is false for it, so the client should treat it as "in progress, check again", not as a failure.
+
+### Schema notes (version 1)
+
+One table, `transaction_record`, one row per payment attempt, created by `H2Schema`.
+
+| Group | Columns |
+|---|---|
+| Identity | `id` (primary key), `idempotency_key` (unique) |
+| Payment | `amount` `DECIMAL(19,2)`, `bank`, `transaction_time` |
+| Decision | `provider_id`, `routing_summary`, `risk_level`, `risk_summary` |
+| Outcome | `status`, `failure_reason` |
+| Audit | `created_at`, `updated_at` (both `TIMESTAMP(9) WITH TIME ZONE`) |
+
+- **`UNIQUE (idempotency_key)`**: the database itself refuses a second row for the same client reference, even when two requests arrive at the same instant. This is the final guard behind the pipeline's own check.
+- **`CHECK (status IN ('PENDING','ROUTED','COMPLETED','FAILED'))`**: a bug or typo cannot store a status outside the allowed set.
+- **`DECIMAL(19,2)`**: exact Rand and cents, never floating point, matching the `BigDecimal` used everywhere else.
+- **Indexes**: `status` (reports count rows by status) and `created_at` (records are listed oldest first). The unique key has its own index.
+- **Migrations**: every statement is `IF NOT EXISTS`, so applying the schema twice changes nothing. A future change is added as a new numbered statement list in `H2Schema`, never by editing the existing `CREATE TABLE`.
+
+### Policy notes
+
+**Pipeline policy** (`PipelinePolicy`):
+
+| Preset | Calls the provider? | HIGH risk |
+|---|---|---|
+| `standard()` | Yes | Recorded, not blocked |
+| `strict()` | Yes | Rejected before any provider is called (`FAILED`, "Rejected by risk policy") |
+| `routeOnly()` | No: stops at `ROUTED`, no money moves | Recorded, not blocked |
+
+### Reporting
+
+`ReportGenerator` reads the saved rows and produces a stand-up report: attempts by status, the failure rate, money paid out (`COMPLETED` rows only), failed volume, money still in flight (`PENDING` plus `ROUTED`), the total requested, and completed payments per provider.
+
+- The failure rate is failed attempts over finished attempts (`COMPLETED` plus `FAILED`), not over everything.
+- Replays are never counted, because only rows the pipeline saved are in the database.
+- A report can be limited to a time window. The start is included and the end is excluded.
+
+### Tradeoffs and assumptions
+
+- **`FAILED` is final.** It keeps replays predictable, and a retry needs a new key. The cost is that the client must generate a new key to try again.
+- **`ROUTED` is saved before the provider is called.** A crash leaves an honest row, but the pipeline cannot know whether the provider was charged. Replaying the key returns that row and does not call the provider again, so a stuck `ROUTED` row has to be reconciled by hand (see Section 13).
+- **Same payment means same amount and bank.** The replay check compares those two fields only.
+- **Two stores behind one interface.** The in-memory store keeps most tests fast, and the H2 store provides durability. Both pass the same contract tests.
+- **One process at a time.** The H2 database is a local file, which suits a single application instance.
+- **Velocity history is still in memory.** Saved payment attempts survive a restart, but the Capstone 4 attempt-frequency history used for risk does not.
+- **Provider simulation is unchanged:** availability only, with no random declines or latency.
+
+## 13. Operations Notes (Capstone 5)
+
+### Runbook: wiping the local H2 database
+
+H2 runs in file mode, so every payment attempt survives a restart. That is the point of Capstone 5, but it also means old data sticks around. The database is the file `data/paynest.mv.db` (inside `Project_root`), and `data/` is listed in `.gitignore`, so it is never committed.
+
+**Use this for local demos and tests only.** The rows are the idempotency memory. If you wipe a database that real traffic depends on, a client retry with an old key is treated as brand new and the payment is posted again.
+
+1. **Stop everything that has the database open** (the demo, the application, a test run, an IDE run configuration). H2 file mode allows one process at a time, and Windows refuses to delete a file that is still open.
+2. **Delete the contents of `data/`** from `Project_root`:
+
+   ```powershell
+   Remove-Item .\data\* -Recurse -Force
+   ```
+
+   ```bash
+   rm -rf data/*
+   ```
+
+3. **Start again.** Nothing else to do: `H2Schema` uses `CREATE ... IF NOT EXISTS`, so an empty file gets its table and indexes on first connect.
+4. **Check that it is clean.** Run the demo:
+
+   ```bash
+   mvn compile exec:java@reliability-demo
+   ```
+
+   - First-time sends log `event=RECEIVED`, then `ROUTED`, then `COMPLETED`. `demo-004` goes from `RECEIVED` straight to `FAILED` because no provider supports its bank.
+   - Every result line ends with `(new)`.
+   - The report shows `By status: PENDING 0, ROUTED 0, COMPLETED 4, FAILED 1` and `In flight (PENDING + ROUTED): R0.00`.
+5. **Optional: prove the data survives a restart.** Run the demo again without wiping. Every key now logs `event=DUPLICATE`, the line says `replayed from the database`, and the report totals do not change.
+
+### Runbook: reading the support log
+
+One line per step: `PIPELINE event=<EVENT> key="<key>" id=<uuid> status=<STATUS> provider=<ID or NONE> risk=<LEVEL or N/A>`
+
+| Event | Meaning |
+|---|---|
+| `RECEIVED` | First time this key was seen; row saved as `PENDING`. |
+| `ROUTED` | Provider and risk level chosen and saved; provider not yet called. |
+| `COMPLETED` / `FAILED` | Final outcome saved. `FAILED` lines also carry `reason="..."`. |
+| `DUPLICATE` | Key seen before; the saved row was replayed and nothing new was posted. |
+| `CONFLICT` | Key seen before but with a different amount or bank; the request was refused. |
+
+**Stuck rows.** If `In flight (PENDING + ROUTED)` in the report is not `R0.00` when nothing is running, the application stopped mid-attempt. A `ROUTED` row means the provider may or may not have been charged, so check it against the provider's records. Replaying the same key returns that row as it is and does not call the provider again. To list the rows:
+
+```sql
+SELECT id, idempotency_key, provider_id, status, updated_at
+FROM transaction_record
+WHERE status IN ('PENDING', 'ROUTED')
+ORDER BY updated_at;
+```
+
+### Incident narrative: the duplicate POST storm
+
+*Scenario written for this project. It is reproduced by the automated tests named below.*
+
+**What happened.** A merchant's checkout page lost its connection to PayNest partway through a busy sale. The page and the merchant's webhook sender both retried automatically. The same payments arrived over and over, some of them at the same instant, each time with the same idempotency key.
+
+**Why nobody was charged twice.** The first arrival for each key saved a `PENDING` row and went through routing, risk scoring and the provider. Every later arrival found the saved row and returned it, with no second provider call. Where retries landed at the same instant, the `UNIQUE` constraint on `idempotency_key` refused the extra inserts, and the pipeline replayed the winner's row instead. `aStormOfIdenticalRequestsPostsExactlyOnce` releases 8 identical requests at once and checks that exactly one is processed, the provider is called once and one row is stored. `manyRequestsAtOnceWithTheSameKeyStoreExactlyOneRecord` checks the same at the database level.
+
+**How we saw it.** The support log filled with `event=DUPLICATE` lines. The report still counted each payment once, because replays are not counted, and paid-out totals matched the real payments. A request that reused a key with a different amount was refused as `CONFLICT` and flagged to the merchant as a bug on their side.
+
+**What was less clean.** Retries that arrived while the first request was still running received a `ROUTED` row and had to be told "in progress" rather than "done". If the process stops during a provider call, the row stays `ROUTED` with an unknown provider outcome, and it has to be reconciled by hand using the stuck-rows query above.
+
+**Follow-ups.** Rate-limit repeated requests per key. Add automatic reconciliation for rows stuck in `ROUTED`. Document for merchants that a retry of a `FAILED` payment needs a new key.
+
+## 14. Automated Testing
 
 The project uses JUnit 5 for automated testing.
 
@@ -545,18 +806,28 @@ The automated tests cover:
 - **Risk regression matrix:** every amount tier against 1, 3 and 5 attempts, and each risk setting (high amount, both velocity counts, window) changed in turn.
 - **Risk history:** re-scoring the same transaction is not a new attempt, differently written bank names are counted together, and the assessment states its inputs.
 - **Providers:** the success path, the typed failure, and recovery after the provider is switched back on.
+- **Status flow and record (Capstone 5):** `PENDING` can be routed or failed, `ROUTED` can be completed or failed, nothing can skip ahead or go back, final rows never change, and a failure needs a reason.
+- **Store contract (Capstone 5):** one shared contract test is run against both the in-memory store and the H2 store, covering find by id and by key, a duplicate key being refused, updates, snapshots and listing oldest first.
+- **H2 store (Capstone 5):** saved records survive a restart, the database itself refuses a duplicate key and an unknown status, amounts finer than a cent are rejected instead of rounded, and 8 simultaneous saves of one key store exactly one record.
+- **Pipeline idempotency (Capstone 5):** a replay posts nothing new, a replayed `FAILED` attempt stays failed, a retry with a different timestamp is the same payment, the same key for a different payment is refused, a blank key is rejected, losing a race replays the winner, and 8 simultaneous identical requests post exactly once.
+- **Pipeline failure handling (Capstone 5):** a declined provider, a provider that is down, a provider crash, a routing crash, a risk crash and no provider chosen all end as `FAILED` with a reason.
+- **Pipeline policies (Capstone 5):** `standard` records HIGH risk but still pays, `strict` rejects it before the provider, and `routeOnly` stops at `ROUTED` and never calls the provider.
+- **Pipeline store failures (Capstone 5):** using the failure-injecting `FlakyStore`, the row is already `ROUTED` when the provider is called, a failed final save leaves the row `ROUTED` and never reports `COMPLETED`, a failed `ROUTED` save means the provider is never called, and a store that is down at the start stops everything.
+- **Pipeline support log (Capstone 5):** one line per step, and the log cannot be forged through the key.
+- **Pipeline with H2 end to end (Capstone 5):** a small payment is routed, paid and saved, a large payment keeps its HIGH risk, an unsupported bank and an all-providers-down case are saved as `FAILED`, the same key after a restart replays the saved outcome, and a fresh database starts empty.
+- **Reporting (Capstone 5):** counts by status, paid-out volume that excludes failed and unfinished rows, failed and in-flight volume kept separate, requested volume equal to the three parts added, failure rate over finished attempts, completed payments grouped by provider, time windows (start included, end excluded), an immutable report, and the stand-up text. The same report is checked against a real H2 database after a restart.
 
 ### Latest Test Results
 
 ```text
-Tests run: 135, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 225, Failures: 0, Errors: 0, Skipped: 0
 
 BUILD SUCCESS
 ```
 
-All 135 tests passed across nineteen test classes.
+All 225 tests passed across twenty-seven test classes.
 
-## 13. Core Design Decisions
+## 15. Core Design Decisions
 
 ### Why Use an Interface Instead of One Mega-Method?
 
@@ -571,6 +842,8 @@ Each concrete payment class is responsible for its own payment-specific behaviou
 This makes the system easier to extend. For example, adding a `BuyNowPayLaterPayment` implementation would require a new payment class and application wiring, without changing the existing order total calculation or payment processor.
 
 The same principle applies to routing: rules, the engine and providers are separate types, so a new provider needs new rules and configuration rather than changes to the engine.
+
+The same principle applies to storage: the pipeline depends on the `TransactionRecordStore` interface, so the in-memory store and the H2 store can be swapped without changing the pipeline.
 
 ### Encapsulation
 
@@ -589,6 +862,7 @@ The project separates responsibilities into packages:
 - **Payment:** Handles payment processing and payment-specific behaviour.
 - **Util:** Holds shared helpers that are not tied to one layer, currently `MoneyFormat`.
 - **Config, Rules, Routing, Providers, Risk:** Hold the Capstone 4 policy, decision, simulation and risk logic, each with a single job.
+- **Reliability, Persistence, Reporting:** Hold the Capstone 5 saved attempts and pipeline, the stores and schema, and the report.
 - **Application:** Demonstrates the application workflow.
 
 ### Money Handling
@@ -601,22 +875,28 @@ Product prices are stored to two decimal places using `RoundingMode.HALF_UP`.
 
 The routing layer follows the same rule: `Transaction` amounts, routing thresholds and risk thresholds are all `BigDecimal`, and comparisons use `compareTo`.
 
+The database follows it too: amounts are stored as `DECIMAL(19,2)`, and amounts finer than a cent are rejected instead of silently rounded.
+
 This provides more appropriate monetary precision for order calculations, payment processing and routing decisions.
 
-## 14. Known Limitations
+## 16. Known Limitations
 
 - Payments are simulated. No real payment gateway, bank account, card details or wallet balances are connected.
 - Product prices of zero are permitted, but orders with a zero total cannot be checked out.
-- Checkout does not maintain an order payment status. Calling checkout more than once can process the same order again.
+- `Order.checkout()` does not maintain an order payment status, so calling it more than once can process the same order again. The Capstone 5 pipeline protects payment attempts by idempotency key, but it is not yet connected to `Order.checkout()`.
 - The application does not capture or validate actual card numbers, bank account details or wallet credentials.
 - The current application demonstrates one selected payment method at a time.
-- The routing layer is demonstrated through `RoutingDemo` and the tests, and is not yet wired into the order checkout flow in `PaynestApplication`.
+- The routing layer and the reliability pipeline are demonstrated through `RoutingDemo`, `ReliabilityDemo` and the tests, and are not yet wired into the order checkout flow in `PaynestApplication`.
 - Provider simulation only models availability. It does not model declines, latency or pricing.
 - There is one fallback provider (see the tradeoffs in Section 11).
-- Risk history is in memory only, is counted per bank, and is not persisted between runs.
+- Risk history is in memory only, is counted per bank, and is not persisted between runs, even though saved payment attempts are.
 - Routing policy is set through `RoutingConfig` in code. It is not loaded from an external file or environment.
+- The H2 database is a local file used by one process at a time. It is not set up for several application instances.
+- A row left in `ROUTED` after a crash is not resolved automatically. It has to be reconciled by hand against the provider.
+- `FAILED` is final, so retrying a failed payment needs a new idempotency key.
+- Saved attempts are never archived or deleted by the application, apart from wiping the local database by hand.
 
-## 15. Future Improvements
+## 17. Future Improvements
 
 Possible future extensions include:
 
@@ -626,12 +906,16 @@ Possible future extensions include:
 - Introducing discounts, taxes and shipping costs.
 - Adding stock management.
 - Integrating real payment gateways when required.
-- Connecting the routing engine to checkout so each order's payment is routed to a provider.
+- Connecting the routing engine and the reliability pipeline to checkout so each order's payment is routed, saved and made safe to retry.
 - Loading routing policy from an external configuration file.
 - Adding a customer identifier to `Transaction` so velocity can be measured per customer.
 - Modelling provider fees so cost can influence routing.
+- Reconciling `ROUTED` rows automatically against the provider.
+- Rate-limiting repeated requests per idempotency key.
+- Persisting the risk history alongside the saved attempts.
+- Adding numbered schema migrations as the table changes.
 
-## 16. System Design
+## 18. System Design
 
 The project includes a two-page class diagram in the `Diagram` folder.
 
@@ -665,12 +949,12 @@ It shows the implementation relationships between the payment interface and its 
 
 It shows the interfaces and their implementations, the rule hierarchy, which classes read `RoutingConfig`, and how the engine builds a `RouteDecision` from the rules and providers.
 
-The routing design, including the rule priority table, decision flow and example traces, is documented in Section 11.
+The routing design, including the rule priority table, decision flow and example traces, is documented in Section 11. The Capstone 5 design, including the status flow and schema, is documented in Section 12.
 
-## 17. Author
+## 19. Author
 
 **Mmasello Manabile**
 
-PayNest – Merchant Order Desk, Unified Checkout and Smart Rails Routing
+PayNest – Merchant Order Desk, Unified Checkout, Smart Rails Routing and Durable Payment Attempts
 
-Java 21 | Maven | JUnit 5
+Java 21 | Maven | JUnit 5 | H2
